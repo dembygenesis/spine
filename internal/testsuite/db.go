@@ -19,8 +19,8 @@ import (
 	_ "github.com/lib/pq"
 )
 
-// UseDB gives the calling test a database of its own, created empty and
-// migrated. No two tests ever see each other's rows.
+// UseDB gives the calling test a database of its own: created empty, migrated,
+// and dropped when the test ends. No two tests ever see each other's rows.
 func UseDB(t *testing.T) *sqlx.DB {
 	t.Helper()
 	started := time.Now()
@@ -56,6 +56,14 @@ func UseDB(t *testing.T) *sqlx.DB {
 	}
 	log.Printf("[testsuite] provisioned %s in %s", name, time.Since(started).Round(time.Millisecond))
 
+	t.Cleanup(func() {
+		_ = db.Close()
+		// golang-migrate keeps a connection of its own that closing db does not
+		// reach, and Postgres refuses to drop a database with sessions attached.
+		_, _ = admin.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, name)
+		_, _ = admin.Exec(`DROP DATABASE "` + name + `"`)
+		_ = admin.Close()
+	})
 	return db
 }
 
