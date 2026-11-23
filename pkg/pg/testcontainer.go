@@ -4,11 +4,17 @@ package pg
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
+
+// ContainerName is the fixed name of the shared test container. A fixed name is
+// what lets every test binary in a run attach to one container instead of
+// starting its own.
+const ContainerName = "spine-test-pg"
 
 // ContainerConfig is how to reach the test container.
 type ContainerConfig struct {
@@ -31,11 +37,30 @@ type TestContainer struct {
 	Config    *ContainerConfig
 }
 
+var (
+	containerOnce sync.Once
+	container     *TestContainer
+	containerErr  error
+)
+
+// GetContainer returns the shared test container, starting it on first use.
+//
+// sync.Once makes parallel tests in one binary share a single start. Reuse makes
+// other binaries in the same run (go test runs one per package) attach to the
+// container by name rather than racing to start their own.
+func GetContainer() (*TestContainer, error) {
+	containerOnce.Do(func() {
+		container, containerErr = startContainer()
+	})
+	return container, containerErr
+}
+
 func startContainer() (*TestContainer, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	req := testcontainers.ContainerRequest{
+		Name:         ContainerName,
 		Image:        "postgres:15-alpine",
 		ExposedPorts: []string{"5432/tcp"},
 		Env: map[string]string{
@@ -53,9 +78,10 @@ func startContainer() (*TestContainer, error) {
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: req,
 		Started:          true,
+		Reuse:            true,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("start postgres: %w", err)
+		return nil, fmt.Errorf("start %s: %w", ContainerName, err)
 	}
 
 	host, err := c.Host(ctx)
