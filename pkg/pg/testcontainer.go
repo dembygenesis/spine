@@ -4,12 +4,38 @@ package pg
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
+
+func init() {
+	// Ryuk is testcontainers' reaper: it removes a process's containers when
+	// that process exits. go test runs one process per package, all sharing
+	// one container by name, so the first package to finish would remove the
+	// container under the others. The container outlives the run instead.
+	if os.Getenv("TESTCONTAINERS_RYUK_DISABLED") == "" {
+		_ = os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
+	}
+
+	// testcontainers looks for Docker at /var/run/docker.sock. OrbStack and
+	// newer Docker Desktop put the socket under $HOME instead.
+	if os.Getenv("DOCKER_HOST") != "" {
+		return
+	}
+	for _, sock := range []string{
+		os.ExpandEnv("$HOME/.orbstack/run/docker.sock"),
+		os.ExpandEnv("$HOME/.docker/run/docker.sock"),
+	} {
+		if _, err := os.Stat(sock); err == nil {
+			_ = os.Setenv("DOCKER_HOST", "unix://"+sock)
+			return
+		}
+	}
+}
 
 // ContainerName is the fixed name of the shared test container. A fixed name is
 // what lets every test binary in a run attach to one container instead of
