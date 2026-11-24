@@ -19,7 +19,7 @@ const HeaderOrganizationID = "X-Organization-Id"
 // Middleware is a Huma operation middleware.
 type Middleware = func(ctx huma.Context, next func(huma.Context))
 
-// Caller is who is calling, and once MwSeat has run, where and as what.
+// Caller is who is calling, and once MwCan has run, where and as what.
 type Caller struct {
 	UserID         string
 	OrganizationID string
@@ -35,7 +35,7 @@ func CallerFromContext(ctx context.Context) *Caller {
 }
 
 // MwAuth requires a valid token and puts the caller on the context. It proves
-// identity only; where the caller may act is MwSeat's job.
+// identity only; what the caller may do is MwCan's job.
 func (m *Mux) MwAuth() Middleware {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		userID, err := m.auther.Authenticate(ctx.Header("Authorization"))
@@ -71,6 +71,45 @@ func (m *Mux) MwSeat() Middleware {
 		}
 		if err != nil {
 			m.reject(ctx, http.StatusInternalServerError, "internal error", err)
+			return
+		}
+
+		caller.OrganizationID = orgID
+		caller.Role = role
+		next(ctx)
+	}
+}
+
+// MwCan admits a caller whose role in the X-Organization-Id organization may
+// perform action on resource. The role is read from storage on every request.
+//
+// The pair is recorded as it is gated, so the route that enforces a permission
+// is also the list a test checks against the catalog.
+func (m *Mux) MwCan(resource, action string) Middleware {
+	m.gated[PermissionPair{Resource: resource, Action: action}] = struct{}{}
+	return func(ctx huma.Context, next func(huma.Context)) {
+		caller := CallerFromContext(ctx.Context())
+		if caller == nil {
+			m.reject(ctx, http.StatusUnauthorized, "authentication required", errors.New("MwCan without MwAuth"))
+			return
+		}
+		orgID := ctx.Header(HeaderOrganizationID)
+		if _, err := uuid.Parse(orgID); err != nil {
+			m.reject(ctx, http.StatusBadRequest, HeaderOrganizationID+" must name an organization", err)
+			return
+		}
+
+		role, err := m.access.Role(ctx.Context(), caller.UserID, orgID)
+		if errors.Is(err, ErrNoSeat) {
+			m.reject(ctx, http.StatusForbidden, "no access to this organization", err)
+			return
+		}
+		if err != nil {
+			m.reject(ctx, http.StatusInternalServerError, "internal error", err)
+			return
+		}
+		if !m.catalog.Can(role, resource, action) {
+			m.reject(ctx, http.StatusForbidden, "not allowed", errors.New(role+" may not "+action+" "+resource))
 			return
 		}
 

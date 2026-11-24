@@ -1,6 +1,7 @@
 package testsuite
 
 import (
+	"context"
 	"sync"
 
 	"github.com/dembygenesis/spine/internal/api"
@@ -9,8 +10,8 @@ import (
 )
 
 // SetupAPI builds a Mux for this test: its TestLogger, its FakeAuther, and the
-// real tenancy check reading this test's database. Only the token is faked;
-// where a caller may act is decided exactly as in production.
+// real tenancy and permission checks reading this test's database. Only the
+// token is faked; who may do what is decided exactly as in production.
 func (h *Helper) SetupAPI() *api.Mux {
 	h.T.Helper()
 	db := h.BackendAppDb()
@@ -19,10 +20,15 @@ func (h *Helper) SetupAPI() *api.Mux {
 	if err != nil {
 		h.T.Fatalf("access: %v", err)
 	}
+	catalog, err := auth.LoadCatalog(context.Background(), db)
+	if err != nil {
+		h.T.Fatalf("catalog: %v", err)
+	}
 	mux, err := api.New(api.NewParams{
-		Logger: h.Fakers.TestLogger,
-		Auther: h.Fakers.FakeAuther,
-		Access: access,
+		Logger:  h.Fakers.TestLogger,
+		Auther:  h.Fakers.FakeAuther,
+		Access:  access,
+		Catalog: catalog,
 	})
 	if err != nil {
 		h.T.Fatalf("api.New: %v", err)
