@@ -16,9 +16,15 @@ type CreateOrganizationInput struct {
 	Body model.ReqCreateOrganization
 }
 
-// GetOrganizationInput names the organization to read.
-type GetOrganizationInput struct {
-	ID string `path:"id" format:"uuid" doc:"UUID of the organization"`
+// CurrentOrganizationInput names the organization through the header.
+type CurrentOrganizationInput struct {
+	OrganizationID string `header:"X-Organization-Id" required:"true" format:"uuid" doc:"The organization to act in"`
+}
+
+// RenameOrganizationInput renames the current organization.
+type RenameOrganizationInput struct {
+	OrganizationID string `header:"X-Organization-Id" required:"true" format:"uuid" doc:"The organization to act in"`
+	Body           model.ReqRenameOrganization
 }
 
 // OrganizationOutput is an organization in a response body.
@@ -44,8 +50,21 @@ func (hh *humaHandlers) createOrganization(ctx context.Context, in *CreateOrgani
 	return &OrganizationOutput{Body: o}, nil
 }
 
-func (hh *humaHandlers) organization(ctx context.Context, in *GetOrganizationInput) (*OrganizationOutput, error) {
-	o, err := hh.biz.Organization(ctx, in.ID)
+// The tenant comes from the caller MwCan resolved, never from the input: the
+// header was already checked against the caller's seat.
+func (hh *humaHandlers) organization(ctx context.Context, _ *CurrentOrganizationInput) (*OrganizationOutput, error) {
+	o, err := hh.biz.Organization(ctx, api.CallerFromContext(ctx).OrganizationID)
+	if err != nil {
+		return nil, hh.mux.Err(ctx, err)
+	}
+	return &OrganizationOutput{Body: o}, nil
+}
+
+func (hh *humaHandlers) renameOrganization(ctx context.Context, in *RenameOrganizationInput) (*OrganizationOutput, error) {
+	o, err := hh.biz.RenameOrganization(ctx, RenameOrganizationParams{
+		ID:   api.CallerFromContext(ctx).OrganizationID,
+		Name: in.Body.Name,
+	})
 	if err != nil {
 		return nil, hh.mux.Err(ctx, err)
 	}
@@ -55,6 +74,7 @@ func (hh *humaHandlers) organization(ctx context.Context, in *GetOrganizationInp
 // routeGates are the middlewares wire.go builds and the routes are put behind.
 type routeGates struct {
 	auth api.Middleware
+	seat api.Middleware
 }
 
 func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers, g routeGates) {
@@ -74,8 +94,18 @@ func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers, g routeGates) {
 		Method:      http.MethodGet,
 		Path:        PathOrganization,
 		Tags:        []string{"organizations"},
-		Summary:     "Get an organization",
-		Description: "Returns one organization by id, or 404.",
-		Middlewares: huma.Middlewares{g.auth},
+		Summary:     "Get the current organization",
+		Description: "Returns the organization named by X-Organization-Id. 403 when the caller holds no seat in it.",
+		Middlewares: huma.Middlewares{g.auth, g.seat},
 	}, hh.organization)
+
+	huma.Register(humaAPI, huma.Operation{
+		OperationID: "rename-organization",
+		Method:      http.MethodPatch,
+		Path:        PathOrganization,
+		Tags:        []string{"organizations"},
+		Summary:     "Rename the current organization",
+		Description: "Renames the organization named by X-Organization-Id. 409 when the name is taken.",
+		Middlewares: huma.Middlewares{g.auth, g.seat},
+	}, hh.renameOrganization)
 }

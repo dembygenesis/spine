@@ -27,6 +27,7 @@ func Register(mux *api.Mux, transactor *pg.Transactor) error {
 	})
 	registerHumaRoutes(mux.HumaAPI(), &humaHandlers{biz: biz, mux: mux}, routeGates{
 		auth: mux.MwAuth(),
+		seat: mux.MwSeat(),
 	})
 	return nil
 }

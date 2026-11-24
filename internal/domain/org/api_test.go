@@ -6,16 +6,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
+	"github.com/dembygenesis/spine/internal/api"
 	"github.com/dembygenesis/spine/internal/domain/org"
 	"github.com/dembygenesis/spine/internal/model"
 	"github.com/dembygenesis/spine/internal/testfactory"
 	"github.com/dembygenesis/spine/internal/testsuite"
 	"github.com/dembygenesis/spine/pkg/apierr"
 	"github.com/dembygenesis/spine/pkg/pg"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,6 +33,7 @@ type request struct {
 	path   string
 	body   []byte
 	userID string
+	orgID  string
 }
 
 func doRequest(th *testsuite.Helper, h http.Handler, r request) (int, []byte) {
@@ -43,6 +43,9 @@ func doRequest(th *testsuite.Helper, h http.Handler, r request) (int, []byte) {
 	if r.userID != "" {
 		th.Fakers.FakeAuther.SetUser(r.userID)
 		req.Header.Set("Authorization", "Bearer test")
+	}
+	if r.orgID != "" {
+		req.Header.Set(api.HeaderOrganizationID, r.orgID)
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -56,10 +59,6 @@ func jsonBody(th *testsuite.Helper, v any) []byte {
 	b, err := json.Marshal(v)
 	require.NoError(th.T, err)
 	return b
-}
-
-func orgURL(id string) string {
-	return strings.Replace(org.PathOrganization, "{id}", id, 1)
 }
 
 // seat creates a user with role in a fresh organization.
@@ -168,7 +167,7 @@ func TestAPICreateOrganization(t *testing.T) {
 	}
 }
 
-func TestAPIGetOrganization(t *testing.T) {
+func TestAPIOrganization(t *testing.T) {
 	tests := []struct {
 		name       string
 		request    func(th *testsuite.Helper) request
@@ -176,12 +175,12 @@ func TestAPIGetOrganization(t *testing.T) {
 		wantCode   apierr.Code
 	}{
 		{
-			name: "success-a-signed-in-caller-reads-an-org",
+			name: "success-a-member-reads-their-org",
 			request: func(th *testsuite.Helper) request {
 				m := seat(th, model.RoleMember)
 				return request{
 					userID: m.UserID,
-					path:   orgURL(m.OrganizationID),
+					orgID:  m.OrganizationID,
 				}
 			},
 			wantStatus: http.StatusOK,
@@ -190,22 +189,34 @@ func TestAPIGetOrganization(t *testing.T) {
 			name: "error-no-token",
 			request: func(th *testsuite.Helper) request {
 				return request{
-					path: orgURL(seat(th, model.RoleMember).OrganizationID),
+					orgID: seat(th, model.RoleMember).OrganizationID,
 				}
 			},
 			wantStatus: http.StatusUnauthorized,
 			wantCode:   apierr.CodeUnauthorized,
 		},
 		{
-			name: "error-not-found-is-mapped-and-logged",
+			name: "error-no-organization-header",
 			request: func(th *testsuite.Helper) request {
 				return request{
-					userID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
-					path:   orgURL(uuid.NewString()),
+					userID: seat(th, model.RoleMember).UserID,
 				}
 			},
-			wantStatus: http.StatusNotFound,
-			wantCode:   apierr.CodeNotFound,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   apierr.CodeValidation,
+		},
+		{
+			name: "error-another-tenants-org-is-forbidden",
+			request: func(th *testsuite.Helper) request {
+				mine := seat(th, model.RoleAdmin)
+				theirs := seat(th, model.RoleAdmin)
+				return request{
+					userID: mine.UserID,
+					orgID:  theirs.OrganizationID,
+				}
+			},
+			wantStatus: http.StatusForbidden,
+			wantCode:   apierr.CodeForbidden,
 		},
 	}
 	for _, tt := range tests {
@@ -215,10 +226,72 @@ func TestAPIGetOrganization(t *testing.T) {
 			t.Cleanup(th.UseBackendDB())
 
 			r := tt.request(th)
-			r.method = http.MethodGet
+			r.method, r.path = http.MethodGet, org.PathOrganization
 			code, resp := doRequest(th, setupMux(th), r)
 			require.Equalf(t, tt.wantStatus, code, "resp: %s", resp)
 			assertError(th, resp, tt.wantStatus, tt.wantCode, true)
+		})
+	}
+}
+
+func TestAPIRenameOrganization(t *testing.T) {
+	tests := []struct {
+		name       string
+		request    func(th *testsuite.Helper) request
+		wantStatus int
+		wantCode   apierr.Code
+		assert     func(th *testsuite.Helper, r request)
+	}{
+		{
+			name: "success-an-admin-renames",
+			request: func(th *testsuite.Helper) request {
+				m := seat(th, model.RoleAdmin)
+				return request{
+					userID: m.UserID,
+					orgID:  m.OrganizationID,
+					body:   jsonBody(th, model.ReqRenameOrganization{Name: "acme-labs"}),
+				}
+			},
+			wantStatus: http.StatusOK,
+			assert: func(th *testsuite.Helper, r request) {
+				var name string
+				require.NoError(th.T, th.BackendAppDb().Get(&name, `SELECT name FROM organizations WHERE id = $1`, r.orgID))
+				require.Equal(th.T, "acme-labs", name)
+			},
+		},
+		{
+			name: "error-name-taken",
+			request: func(th *testsuite.Helper) request {
+				testfactory.NewWith(th, testfactory.OrgFactory{
+					Subject: &model.Organization{
+						Name: "acme-labs",
+					},
+				})
+				m := seat(th, model.RoleAdmin)
+				return request{
+					userID: m.UserID,
+					orgID:  m.OrganizationID,
+					body:   jsonBody(th, model.ReqRenameOrganization{Name: "acme-labs"}),
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantCode:   apierr.CodeConflict,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			th := testsuite.New(t)
+			t.Cleanup(th.UseBackendDB())
+
+			r := tt.request(th)
+			r.method, r.path = http.MethodPatch, org.PathOrganization
+			code, resp := doRequest(th, setupMux(th), r)
+			require.Equalf(t, tt.wantStatus, code, "resp: %s", resp)
+			assertError(th, resp, tt.wantStatus, tt.wantCode, true)
+			if tt.assert != nil {
+				tt.assert(th, r)
+			}
 		})
 	}
 }

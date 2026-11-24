@@ -45,6 +45,11 @@ type ReqCreateOrganization struct {
 	Name string `json:"name" minLength:"2" maxLength:"64" doc:"Unique name of the organization" example:"acme"`
 }
 
+// ReqRenameOrganization is the body of a rename request.
+type ReqRenameOrganization struct {
+	Name string `json:"name" minLength:"2" maxLength:"64" doc:"The organization's new, unique name" example:"acme-labs"`
+}
+
 // InsertOrganization is what a store needs to create an organization.
 type InsertOrganization struct {
 	Name string
