@@ -95,3 +95,42 @@ func TestNewJWTService(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogCan(t *testing.T) {
+	c := auth.NewCatalog([]auth.PermissionRow{
+		{Role: "admin", Resource: "organization", Action: "write"},
+	})
+	tests := []struct {
+		name     string
+		role     string
+		resource string
+		action   string
+		want     bool
+	}{
+		{
+			name:     "success-a-listed-pair-is-allowed",
+			role:     "admin",
+			resource: "organization",
+			action:   "write",
+			want:     true,
+		},
+		{
+			name:     "success-another-role-is-denied",
+			role:     "member",
+			resource: "organization",
+			action:   "write",
+		},
+		{
+			name:     "success-an-unlisted-pair-is-denied-by-default",
+			role:     "admin",
+			resource: "organization",
+			action:   "delete",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, c.Can(tt.role, tt.resource, tt.action))
+		})
+	}
+}
