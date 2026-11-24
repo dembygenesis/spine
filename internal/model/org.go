@@ -57,6 +57,13 @@ type InsertOrganizationMember struct {
 	Role           string
 }
 
+// UpdateOrganization changes the organization with ID. Unset fields are left
+// as they are.
+type UpdateOrganization struct {
+	ID   string
+	Name null.String
+}
+
 // QueryFilterOrganization narrows Organizations. Unset fields do not filter.
 type QueryFilterOrganization struct {
 	ID   null.String
