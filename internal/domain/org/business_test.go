@@ -129,3 +129,60 @@ func TestBusinessOrganization(t *testing.T) {
 		})
 	}
 }
+
+func TestBusinessRenameOrganization(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  func(th *testsuite.Helper) org.RenameOrganizationParams
+		wantErr error
+	}{
+		{
+			name: "success-renames",
+			params: func(th *testsuite.Helper) org.RenameOrganizationParams {
+				return org.RenameOrganizationParams{
+					ID:   testfactory.New[testfactory.OrgFactory](th).Subject.ID,
+					Name: "acme-labs",
+				}
+			},
+		},
+		{
+			name: "error-name-taken",
+			params: func(th *testsuite.Helper) org.RenameOrganizationParams {
+				testfactory.NewWith(th, testfactory.OrgFactory{
+					Subject: &model.Organization{
+						Name: "acme-labs",
+					},
+				})
+				return org.RenameOrganizationParams{
+					ID:   testfactory.New[testfactory.OrgFactory](th).Subject.ID,
+					Name: "acme-labs",
+				}
+			},
+			wantErr: model.ErrOrganizationNameTaken,
+		},
+		{
+			name: "error-not-found",
+			params: func(th *testsuite.Helper) org.RenameOrganizationParams {
+				return org.RenameOrganizationParams{
+					ID:   uuid.NewString(),
+					Name: "acme-labs",
+				}
+			},
+			wantErr: model.ErrOrganizationNotFound,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			th := testsuite.New(t)
+			t.Cleanup(th.UseBackendDB())
+
+			p := tt.params(th)
+			got, err := newBusiness(th).RenameOrganization(context.Background(), p)
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr == nil {
+				require.Equal(t, p.Name, got.Name)
+			}
+		})
+	}
+}
