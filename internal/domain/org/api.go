@@ -10,7 +10,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// CreateOrganizationInput is the create request.
+// CreateOrganizationInput is the create request. The owner is the caller, so
+// it is not in the body: a body field is one a client can set to anyone.
 type CreateOrganizationInput struct {
 	Body model.ReqCreateOrganization
 }
@@ -35,7 +36,7 @@ type humaHandlers struct {
 func (hh *humaHandlers) createOrganization(ctx context.Context, in *CreateOrganizationInput) (*OrganizationOutput, error) {
 	o, err := hh.biz.CreateOrganization(ctx, CreateOrganizationParams{
 		Name:    in.Body.Name,
-		OwnerID: in.Body.OwnerID,
+		OwnerID: api.CallerFromContext(ctx).UserID,
 	})
 	if err != nil {
 		return nil, hh.mux.Err(ctx, err)
@@ -51,15 +52,21 @@ func (hh *humaHandlers) organization(ctx context.Context, in *GetOrganizationInp
 	return &OrganizationOutput{Body: o}, nil
 }
 
-func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers) {
+// routeGates are the middlewares wire.go builds and the routes are put behind.
+type routeGates struct {
+	auth api.Middleware
+}
+
+func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers, g routeGates) {
 	huma.Register(humaAPI, huma.Operation{
 		OperationID:   "create-organization",
 		Method:        http.MethodPost,
 		Path:          PathOrganizations,
 		Tags:          []string{"organizations"},
 		Summary:       "Create an organization",
-		Description:   "Creates an organization and seats owner_id as its first admin. Returns 409 when the name is taken.",
+		Description:   "Creates an organization and seats the caller as its first admin. Returns 409 when the name is taken.",
 		DefaultStatus: http.StatusCreated,
+		Middlewares:   huma.Middlewares{g.auth},
 	}, hh.createOrganization)
 
 	huma.Register(humaAPI, huma.Operation{
@@ -69,5 +76,6 @@ func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers) {
 		Tags:        []string{"organizations"},
 		Summary:     "Get an organization",
 		Description: "Returns one organization by id, or 404.",
+		Middlewares: huma.Middlewares{g.auth},
 	}, hh.organization)
 }

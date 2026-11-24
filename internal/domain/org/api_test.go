@@ -28,10 +28,22 @@ func setupMux(th *testsuite.Helper) http.Handler {
 	return mux
 }
 
-func doRequest(th *testsuite.Helper, h http.Handler, method, url string, body []byte) (int, []byte) {
+// request is one call. A zero userID sends no Authorization header at all.
+type request struct {
+	method string
+	path   string
+	body   []byte
+	userID string
+}
+
+func doRequest(th *testsuite.Helper, h http.Handler, r request) (int, []byte) {
 	th.T.Helper()
-	req := httptest.NewRequest(method, url, bytes.NewReader(body))
+	req := httptest.NewRequest(r.method, r.path, bytes.NewReader(r.body))
 	req.Header.Set("Content-Type", "application/json")
+	if r.userID != "" {
+		th.Fakers.FakeAuther.SetUser(r.userID)
+		req.Header.Set("Authorization", "Bearer test")
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	out, err := io.ReadAll(rec.Body)
@@ -50,78 +62,91 @@ func orgURL(id string) string {
 	return strings.Replace(org.PathOrganization, "{id}", id, 1)
 }
 
+// seat creates a user with role in a fresh organization.
+func seat(th *testsuite.Helper, role string) model.OrganizationMember {
+	th.T.Helper()
+	return *testfactory.NewWith(th, testfactory.OrganizationMemberFactory{
+		Subject: &model.OrganizationMember{
+			Role: role,
+		},
+	}).Subject
+}
+
 func TestAPICreateOrganization(t *testing.T) {
 	tests := []struct {
 		name       string
-		body       func(th *testsuite.Helper) []byte
+		request    func(th *testsuite.Helper) request
 		wantStatus int
 		wantCode   apierr.Code
 		wantLogged bool
 		assert     func(th *testsuite.Helper, resp []byte)
 	}{
 		{
-			name: "success-creates-the-org",
-			body: func(th *testsuite.Helper) []byte {
-				return jsonBody(th, model.ReqCreateOrganization{
-					Name:    "acme",
-					OwnerID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
-				})
+			name: "success-the-caller-becomes-its-admin",
+			request: func(th *testsuite.Helper) request {
+				return request{
+					userID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
+					body:   jsonBody(th, model.ReqCreateOrganization{Name: "acme"}),
+				}
 			},
 			wantStatus: http.StatusCreated,
 			assert: func(th *testsuite.Helper, resp []byte) {
 				var got model.Organization
 				require.NoError(th.T, json.Unmarshal(resp, &got))
-				var name string
-				require.NoError(th.T, th.BackendAppDb().Get(&name, `SELECT name FROM organizations WHERE id = $1`, got.ID))
-				require.Equal(th.T, "acme", name)
+				var role string
+				require.NoError(th.T, th.BackendAppDb().Get(&role,
+					`SELECT role FROM organization_members WHERE organization_id = $1`, got.ID))
+				require.Equal(th.T, model.RoleAdmin, role)
 			},
 		},
 		{
+			name: "error-no-token",
+			request: func(th *testsuite.Helper) request {
+				return request{
+					body: jsonBody(th, model.ReqCreateOrganization{Name: "acme"}),
+				}
+			},
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   apierr.CodeUnauthorized,
+			wantLogged: true,
+		},
+		{
 			name: "error-malformed-json-is-rejected-by-huma",
-			body: func(th *testsuite.Helper) []byte {
-				return []byte(`{"name":`)
+			request: func(th *testsuite.Helper) request {
+				return request{
+					userID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
+					body:   []byte(`{"name":`),
+				}
 			},
 			wantStatus: http.StatusBadRequest,
 			wantCode:   apierr.CodeValidation,
 		},
 		{
 			name: "error-name-too-short-is-rejected-by-the-schema",
-			body: func(th *testsuite.Helper) []byte {
-				return jsonBody(th, model.ReqCreateOrganization{
-					Name:    "a",
-					OwnerID: uuid.NewString(),
-				})
+			request: func(th *testsuite.Helper) request {
+				return request{
+					userID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
+					body:   jsonBody(th, model.ReqCreateOrganization{Name: "a"}),
+				}
 			},
 			wantStatus: http.StatusUnprocessableEntity,
 			wantCode:   apierr.CodeValidation,
 		},
 		{
 			name: "error-name-taken-is-mapped-and-logged",
-			body: func(th *testsuite.Helper) []byte {
+			request: func(th *testsuite.Helper) request {
 				testfactory.NewWith(th, testfactory.OrgFactory{
 					Subject: &model.Organization{
 						Name: "acme",
 					},
 				})
-				return jsonBody(th, model.ReqCreateOrganization{
-					Name:    "acme",
-					OwnerID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
-				})
+				return request{
+					userID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
+					body:   jsonBody(th, model.ReqCreateOrganization{Name: "acme"}),
+				}
 			},
 			wantStatus: http.StatusConflict,
 			wantCode:   apierr.CodeConflict,
-			wantLogged: true,
-		},
-		{
-			name: "error-unknown-owner-is-mapped-and-logged",
-			body: func(th *testsuite.Helper) []byte {
-				return jsonBody(th, model.ReqCreateOrganization{
-					Name:    "acme",
-					OwnerID: uuid.NewString(),
-				})
-			},
-			wantStatus: http.StatusUnprocessableEntity,
-			wantCode:   apierr.CodeValidation,
 			wantLogged: true,
 		},
 	}
@@ -131,7 +156,9 @@ func TestAPICreateOrganization(t *testing.T) {
 			th := testsuite.New(t)
 			t.Cleanup(th.UseBackendDB())
 
-			code, resp := doRequest(th, setupMux(th), http.MethodPost, org.PathOrganizations, tt.body(th))
+			r := tt.request(th)
+			r.method, r.path = http.MethodPost, org.PathOrganizations
+			code, resp := doRequest(th, setupMux(th), r)
 			require.Equalf(t, tt.wantStatus, code, "resp: %s", resp)
 			assertError(th, resp, tt.wantStatus, tt.wantCode, tt.wantLogged)
 			if tt.assert != nil {
@@ -144,34 +171,41 @@ func TestAPICreateOrganization(t *testing.T) {
 func TestAPIGetOrganization(t *testing.T) {
 	tests := []struct {
 		name       string
-		id         func(th *testsuite.Helper) string
+		request    func(th *testsuite.Helper) request
 		wantStatus int
 		wantCode   apierr.Code
-		wantLogged bool
 	}{
 		{
-			name: "success-found",
-			id: func(th *testsuite.Helper) string {
-				return testfactory.New[testfactory.OrgFactory](th).Subject.ID
+			name: "success-a-signed-in-caller-reads-an-org",
+			request: func(th *testsuite.Helper) request {
+				m := seat(th, model.RoleMember)
+				return request{
+					userID: m.UserID,
+					path:   orgURL(m.OrganizationID),
+				}
 			},
 			wantStatus: http.StatusOK,
 		},
 		{
-			name: "error-not-a-uuid-is-rejected-by-the-schema",
-			id: func(th *testsuite.Helper) string {
-				return "not-a-uuid"
+			name: "error-no-token",
+			request: func(th *testsuite.Helper) request {
+				return request{
+					path: orgURL(seat(th, model.RoleMember).OrganizationID),
+				}
 			},
-			wantStatus: http.StatusUnprocessableEntity,
-			wantCode:   apierr.CodeValidation,
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   apierr.CodeUnauthorized,
 		},
 		{
 			name: "error-not-found-is-mapped-and-logged",
-			id: func(th *testsuite.Helper) string {
-				return uuid.NewString()
+			request: func(th *testsuite.Helper) request {
+				return request{
+					userID: testfactory.New[testfactory.UserFactory](th).Subject.ID,
+					path:   orgURL(uuid.NewString()),
+				}
 			},
 			wantStatus: http.StatusNotFound,
 			wantCode:   apierr.CodeNotFound,
-			wantLogged: true,
 		},
 	}
 	for _, tt := range tests {
@@ -180,15 +214,18 @@ func TestAPIGetOrganization(t *testing.T) {
 			th := testsuite.New(t)
 			t.Cleanup(th.UseBackendDB())
 
-			code, resp := doRequest(th, setupMux(th), http.MethodGet, orgURL(tt.id(th)), nil)
+			r := tt.request(th)
+			r.method = http.MethodGet
+			code, resp := doRequest(th, setupMux(th), r)
 			require.Equalf(t, tt.wantStatus, code, "resp: %s", resp)
-			assertError(th, resp, tt.wantStatus, tt.wantCode, tt.wantLogged)
+			assertError(th, resp, tt.wantStatus, tt.wantCode, true)
 		})
 	}
 }
 
-// assertError checks the error body and the logging rule: errors the handler
-// returns are logged; rejections Huma makes before the handler runs are not.
+// assertError checks the error body and the logging rule: errors from the
+// handler and from the auth middleware are logged; rejections Huma makes on its
+// own, bad JSON and failed schema tags, are not.
 func assertError(th *testsuite.Helper, resp []byte, status int, code apierr.Code, logged bool) {
 	th.T.Helper()
 	if code == "" {

@@ -25,6 +25,8 @@ func Register(mux *api.Mux, transactor *pg.Transactor) error {
 		m.Register(model.ErrOrganizationNameTaken, http.StatusConflict, apierr.CodeConflict)
 		m.Register(model.ErrUserNotFound, http.StatusUnprocessableEntity, apierr.CodeValidation)
 	})
-	registerHumaRoutes(mux.HumaAPI(), &humaHandlers{biz: biz, mux: mux})
+	registerHumaRoutes(mux.HumaAPI(), &humaHandlers{biz: biz, mux: mux}, routeGates{
+		auth: mux.MwAuth(),
+	})
 	return nil
 }
