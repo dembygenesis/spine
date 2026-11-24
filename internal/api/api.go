@@ -19,6 +19,11 @@ type auther interface {
 	Authenticate(bearer string) (string, error)
 }
 
+// accessResolver reads the caller's role in an organization from storage.
+type accessResolver interface {
+	Role(ctx context.Context, userID, orgID string) (string, error)
+}
+
 // Mux owns the router, the Huma API registered on it, the error mapper every
 // domain adds its errors to, and the gates routes are put behind.
 type Mux struct {
@@ -27,12 +32,14 @@ type Mux struct {
 	mapper *apierr.Mapper
 	logger observe.Logger
 	auther auther
+	access accessResolver
 }
 
 // NewParams are the Mux's dependencies, all required.
 type NewParams struct {
 	Logger observe.Logger
 	Auther auther
+	Access accessResolver
 }
 
 // New builds a Mux with the OpenAPI document named "spine".
@@ -42,6 +49,8 @@ func New(p NewParams) (*Mux, error) {
 		return nil, errors.New("api: logger is required")
 	case p.Auther == nil:
 		return nil, errors.New("api: auther is required")
+	case p.Access == nil:
+		return nil, errors.New("api: access resolver is required")
 	}
 	router := http.NewServeMux()
 	return &Mux{
@@ -50,6 +59,7 @@ func New(p NewParams) (*Mux, error) {
 		mapper: apierr.NewMapper(),
 		logger: p.Logger,
 		auther: p.Auther,
+		access: p.Access,
 	}, nil
 }
 

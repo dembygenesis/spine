@@ -8,13 +8,21 @@ import (
 	"github.com/dembygenesis/spine/pkg/observe"
 )
 
-// SetupAPI builds a Mux for this test: its TestLogger and its FakeAuther. Only
-// the token is faked; everything behind it runs as it does in production.
+// SetupAPI builds a Mux for this test: its TestLogger, its FakeAuther, and the
+// real tenancy check reading this test's database. Only the token is faked;
+// where a caller may act is decided exactly as in production.
 func (h *Helper) SetupAPI() *api.Mux {
 	h.T.Helper()
+	db := h.BackendAppDb()
+
+	access, err := api.NewStorageAccess(db)
+	if err != nil {
+		h.T.Fatalf("access: %v", err)
+	}
 	mux, err := api.New(api.NewParams{
 		Logger: h.Fakers.TestLogger,
 		Auther: h.Fakers.FakeAuther,
+		Access: access,
 	})
 	if err != nil {
 		h.T.Fatalf("api.New: %v", err)
