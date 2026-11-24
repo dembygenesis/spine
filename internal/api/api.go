@@ -14,24 +14,34 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
 
-// Mux owns the router, the Huma API registered on it, and the error mapper
-// every domain adds its errors to.
+// auther turns an Authorization header into a user id.
+type auther interface {
+	Authenticate(bearer string) (string, error)
+}
+
+// Mux owns the router, the Huma API registered on it, the error mapper every
+// domain adds its errors to, and the gates routes are put behind.
 type Mux struct {
 	router *http.ServeMux
 	huma   huma.API
 	mapper *apierr.Mapper
 	logger observe.Logger
+	auther auther
 }
 
-// NewParams are the Mux's dependencies.
+// NewParams are the Mux's dependencies, all required.
 type NewParams struct {
 	Logger observe.Logger
+	Auther auther
 }
 
 // New builds a Mux with the OpenAPI document named "spine".
 func New(p NewParams) (*Mux, error) {
-	if p.Logger == nil {
+	switch {
+	case p.Logger == nil:
 		return nil, errors.New("api: logger is required")
+	case p.Auther == nil:
+		return nil, errors.New("api: auther is required")
 	}
 	router := http.NewServeMux()
 	return &Mux{
@@ -39,6 +49,7 @@ func New(p NewParams) (*Mux, error) {
 		huma:   humago.New(router, huma.DefaultConfig("spine", "0.1.0")),
 		mapper: apierr.NewMapper(),
 		logger: p.Logger,
+		auther: p.Auther,
 	}, nil
 }
 
