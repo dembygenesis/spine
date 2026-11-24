@@ -47,39 +47,6 @@ func (m *Mux) MwAuth() Middleware {
 	}
 }
 
-// MwSeat admits a caller who holds a seat in the X-Organization-Id
-// organization, and puts the organization and their role on the caller. The
-// seat is read from storage on every request, so a removed seat takes effect
-// on the next call, not when the token expires.
-func (m *Mux) MwSeat() Middleware {
-	return func(ctx huma.Context, next func(huma.Context)) {
-		caller := CallerFromContext(ctx.Context())
-		if caller == nil {
-			m.reject(ctx, http.StatusUnauthorized, "authentication required", errors.New("MwSeat without MwAuth"))
-			return
-		}
-		orgID := ctx.Header(HeaderOrganizationID)
-		if _, err := uuid.Parse(orgID); err != nil {
-			m.reject(ctx, http.StatusBadRequest, HeaderOrganizationID+" must name an organization", err)
-			return
-		}
-
-		role, err := m.access.Role(ctx.Context(), caller.UserID, orgID)
-		if errors.Is(err, ErrNoSeat) {
-			m.reject(ctx, http.StatusForbidden, "no access to this organization", err)
-			return
-		}
-		if err != nil {
-			m.reject(ctx, http.StatusInternalServerError, "internal error", err)
-			return
-		}
-
-		caller.OrganizationID = orgID
-		caller.Role = role
-		next(ctx)
-	}
-}
-
 // MwCan admits a caller whose role in the X-Organization-Id organization may
 // perform action on resource. The role is read from storage on every request.
 //

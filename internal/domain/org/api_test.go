@@ -260,6 +260,24 @@ func TestAPIRenameOrganization(t *testing.T) {
 			},
 		},
 		{
+			name: "error-a-member-may-not-rename",
+			request: func(th *testsuite.Helper) request {
+				m := seat(th, model.RoleMember)
+				return request{
+					userID: m.UserID,
+					orgID:  m.OrganizationID,
+					body:   jsonBody(th, model.ReqRenameOrganization{Name: "acme-labs"}),
+				}
+			},
+			wantStatus: http.StatusForbidden,
+			wantCode:   apierr.CodeForbidden,
+			assert: func(th *testsuite.Helper, r request) {
+				var n int
+				require.NoError(th.T, th.BackendAppDb().Get(&n, `SELECT count(*) FROM organizations WHERE name = 'acme-labs'`))
+				require.Equal(th.T, 0, n, "a refused rename must not change the row")
+			},
+		},
+		{
 			name: "error-name-taken",
 			request: func(th *testsuite.Helper) request {
 				testfactory.NewWith(th, testfactory.OrgFactory{

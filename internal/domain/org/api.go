@@ -73,8 +73,9 @@ func (hh *humaHandlers) renameOrganization(ctx context.Context, in *RenameOrgani
 
 // routeGates are the middlewares wire.go builds and the routes are put behind.
 type routeGates struct {
-	auth api.Middleware
-	seat api.Middleware
+	auth  api.Middleware
+	read  api.Middleware
+	write api.Middleware
 }
 
 func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers, g routeGates) {
@@ -96,7 +97,7 @@ func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers, g routeGates) {
 		Tags:        []string{"organizations"},
 		Summary:     "Get the current organization",
 		Description: "Returns the organization named by X-Organization-Id. 403 when the caller holds no seat in it.",
-		Middlewares: huma.Middlewares{g.auth, g.seat},
+		Middlewares: huma.Middlewares{g.auth, g.read},
 	}, hh.organization)
 
 	huma.Register(humaAPI, huma.Operation{
@@ -105,7 +106,7 @@ func registerHumaRoutes(humaAPI huma.API, hh *humaHandlers, g routeGates) {
 		Path:        PathOrganization,
 		Tags:        []string{"organizations"},
 		Summary:     "Rename the current organization",
-		Description: "Renames the organization named by X-Organization-Id. 409 when the name is taken.",
-		Middlewares: huma.Middlewares{g.auth, g.seat},
+		Description: "Renames the organization named by X-Organization-Id. Admins only; 409 when the name is taken.",
+		Middlewares: huma.Middlewares{g.auth, g.write},
 	}, hh.renameOrganization)
 }
